@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks
+import logging
 from sqlalchemy.orm import Session
 from typing import List
 import os
@@ -21,6 +22,7 @@ from documents.extractor import document_extractor
 from utils.storage import upload_to_supabase
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 @router.post("/shipments/{shipment_id}/upload", response_model=DocumentResponse)
 async def upload_document(
@@ -98,10 +100,13 @@ async def upload_document(
         
         return document
         
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.error(f"Failed to upload document for shipment {shipment_id}: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to upload document: {str(e)}"
+            detail="Failed to upload document"
         )
     finally:
         # Clean up temp file
@@ -202,10 +207,13 @@ async def trigger_extraction(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail="Extraction from stored files not yet implemented. Upload new document to trigger extraction."
         )
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.error(f"Extraction failed for document {document_id}: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Extraction failed: {str(e)}"
+            detail="Extraction failed"
         )
 
 @router.post("/documents/{document_id}/autofill", response_model=AutoFillResponse)

@@ -2,9 +2,12 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
+import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from config import settings
 from database import init_db, check_db_health
@@ -67,9 +70,107 @@ app.add_middleware(
 @app.exception_handler(Exception)
 async def global_exception_handler(request, exc):
     logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    module = _module_from_path(request.url.path)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": "Internal server error"},
+        content={
+            "error": "Internal server error",
+            "reason": "Unexpected failure",
+            "module": module,
+            "safe_for_demo": True,
+        },
+    )
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(request, exc: RequestValidationError):
+    module = _module_from_path(request.url.path)
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={
+            "error": "Invalid input",
+            "reason": "Request data validation failed",
+            "module": module,
+            "safe_for_demo": True,
+            "errors": exc.errors(),
+        },
+    )
+
+def _module_from_path(path: str) -> str:
+    if path.startswith(f"{settings.API_V1_STR}/auth") or path == f"{settings.API_V1_STR}/me":
+        return "auth"
+    if path.startswith(f"{settings.API_V1_STR}/carriers"):
+        return "carriers"
+    if path.startswith(f"{settings.API_V1_STR}/customs"):
+        return "customs"
+    if "/events" in path or path.startswith(f"{settings.API_V1_STR}/tracking"):
+        return "tracking"
+    if path.startswith(f"{settings.API_V1_STR}/shipments"):
+        return "shipments"
+    if path.startswith(f"{settings.API_V1_STR}/documents"):
+        return "documents"
+    return "unknown"
+
+@app.exception_handler(RuntimeError)
+async def runtime_error_handler(request, exc: RuntimeError):
+    # Most common demo/dev failure: DB is down and database.get_db() raises RuntimeError.
+    message = str(exc) or "Runtime error"
+    if "Database is not available" in message:
+        module = _module_from_path(request.url.path)
+        logger.error(f"Database unavailable for request {request.method} {request.url.path}: {message}")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "error": "Service temporarily unavailable",
+                "reason": "Database not connected",
+                "module": module,
+                "safe_for_demo": True,
+            },
+        )
+    # Fall back to the generic handler for other RuntimeErrors.
+    module = _module_from_path(request.url.path)
+    logger.error(f"RuntimeError for request {request.method} {request.url.path}: {exc}", exc_info=True)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "error": "Internal server error",
+            "reason": "Unexpected runtime failure",
+            "module": module,
+            "safe_for_demo": True,
+        },
+    )
+
+@app.exception_handler(SQLAlchemyError)
+async def sqlalchemy_error_handler(request, exc: SQLAlchemyError):
+    module = _module_from_path(request.url.path)
+    logger.error(
+        f"Database error for request {request.method} {request.url.path}: {exc}",
+        exc_info=True,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "error": "Service temporarily unavailable",
+            "reason": "Database operation failed",
+            "module": module,
+            "safe_for_demo": True,
+        },
+    )
+
+@app.exception_handler(httpx.RequestError)
+async def httpx_request_error_handler(request, exc: httpx.RequestError):
+    module = _module_from_path(request.url.path)
+    logger.error(
+        f"External request failed for {request.method} {request.url.path}: {exc}",
+        exc_info=True,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "error": "Service temporarily unavailable",
+            "reason": "External service unreachable",
+            "module": module,
+            "safe_for_demo": True,
+        },
     )
 
 # Include Routers
